@@ -7255,14 +7255,14 @@ function assertPhaseTwoDatabaseState(
   ));
   assert(viewerDrySpellAlert,
     "Phase 2 viewer dry-spell alert identity was missing");
-  const viewerGeneratedFrostAlert = state.weather_alerts.find((alert) => (
+  const viewerHeatWaveAlert = state.weather_alerts.find((alert) => (
     alert.garden_id === fixture.gardens.alpha.id
-    && alert.alert_type === "frost_warning"
+    && alert.alert_type === "heat_wave"
     && alert.created_at_ms === fixture.clock.attention_now_ms
-    && alert.valid_from === phase.date
+    && alert.valid_from === oracle.phase_two.maintenance.logical_rows.weather_alerts.heat_wave.valid_from
   ));
-  assert(viewerGeneratedFrostAlert,
-    "Phase 2 viewer generated frost alert identity was missing");
+  assert(viewerHeatWaveAlert,
+    "Phase 2 viewer heat-wave alert identity was missing");
   assert(state.item_states.length === 3,
     "Phase 2 user-scoped weather dismissal count was unexpected");
   exact(state.item_states.slice().sort((left, right) => (
@@ -7288,7 +7288,7 @@ function assertPhaseTwoDatabaseState(
     },
     {
       garden_id: fixture.gardens.alpha.id,
-      item_id: `attn:weather:alert:${viewerGeneratedFrostAlert.id}`,
+      item_id: `attn:weather:alert:${viewerHeatWaveAlert.id}`,
       metadata: {},
       reason: "",
       snoozed_until_ms: null,

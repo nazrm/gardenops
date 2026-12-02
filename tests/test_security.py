@@ -3695,7 +3695,7 @@ class TestSecurity(BaseApiTest):
                 json={
                     "username": "mfaadmin1",
                     "password": strong_password("adminpass123"),
-                    "mfa_code": self._totp_code(secret),
+                    "recovery_code": recovery_codes[0],
                 },
             )
             self.assertEqual(second_login.status_code, 200)
@@ -3801,7 +3801,7 @@ class TestSecurity(BaseApiTest):
                 admin_client,
                 admin_headers,
                 password=strong_password("adminpass123"),
-                mfa_code=self._totp_code(secret),
+                recovery_code=original_recovery_codes[1],
             )
 
             regenerated = admin_client.post(
@@ -5044,8 +5044,7 @@ class TestSecurity(BaseApiTest):
         self.assertTrue(payload["top_user_scope"].startswith("sha256:"))
         self.assertTrue(payload["nested"][0]["scope_id"].startswith("sha256:"))
         self.assertTrue(payload["nested"][0]["username"].startswith("sha256:"))
-        self.assertIn("Bearer [REDACTED_TOKEN]", payload["detail"])
-        self.assertIn("PASSWORD=[REDACTED]", payload["detail"])
+        self.assertEqual(payload["detail"], "[omitted]")
         serialized = json.dumps(envelope, sort_keys=True)
         for raw in (
             "alice",
@@ -5058,6 +5057,23 @@ class TestSecurity(BaseApiTest):
             "hunter2",
         ):
             self.assertNotIn(raw, serialized)
+
+    def test_minimized_telemetry_omits_json_encoded_audit_details(self) -> None:
+        from gardenops.security_telemetry import _minimize_payload
+
+        detail = 'auth.user.updated {"private_note":"do not export","plant_name":"Ada"}'
+        self.assertEqual(_minimize_payload({"detail": detail})["detail"], "[omitted]")
+
+    def test_telemetry_destination_never_exposes_url_userinfo(self) -> None:
+        from gardenops.security_telemetry import _deliver_payload, _destination_label
+
+        with patch.dict(
+            os.environ,
+            {"SECURITY_TELEMETRY_WEBHOOK_URL": "https://alice:secret@example.invalid/ingest"},
+        ):
+            self.assertEqual(_destination_label(), "https://example.invalid")
+            with self.assertRaisesRegex(RuntimeError, "must not contain user information"):
+                _deliver_payload("{}")
 
     def test_security_telemetry_drain_posts_webhook_and_clears_outbox(self) -> None:
         with patch.dict(

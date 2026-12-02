@@ -14,6 +14,7 @@ from gardenops.router_helpers import (
 from gardenops.router_helpers import (
     auth_context as _auth_context,
 )
+from gardenops.router_helpers import visible_owner_user_id
 from gardenops.security import has_write_access
 from gardenops.services.gardener_reports import get_gardener_reports
 from gardenops.services.notification_service import (
@@ -81,6 +82,7 @@ def _bloom_months(raw: str) -> set[int]:
 def get_statistics_actions(db: DB, request: Request) -> dict:
     context = _auth_context(request)
     garden_id = _active_garden_id(context)
+    owner_id = visible_owner_user_id(context)
     stale_cutoff = offset_months_iso(-12)
 
     # 1. Plants without plot assignments
@@ -90,17 +92,19 @@ def get_statistics_actions(db: DB, request: Request) -> dict:
         FROM plants p
         JOIN plant_ownership po ON po.plt_id = p.plt_id
         WHERE po.garden_id = %s
+          AND (%s::bigint IS NULL OR po.owner_user_id = %s)
           AND NOT EXISTS (
               SELECT 1
               FROM plot_plants pp
               JOIN plot_ownership assignment_po ON assignment_po.plot_id = pp.plot_id
               WHERE pp.plt_id = p.plt_id
                 AND assignment_po.garden_id = %s
+                AND (%s::bigint IS NULL OR assignment_po.owner_user_id = %s)
           )
         ORDER BY p.name
         LIMIT 50
         """,
-        (garden_id, garden_id),
+        (garden_id, owner_id, owner_id, garden_id, owner_id, owner_id),
     ).fetchall()
     unassigned_plants = [{"plt_id": r["plt_id"], "name": r["name"]} for r in unassigned]
 
@@ -111,6 +115,7 @@ def get_statistics_actions(db: DB, request: Request) -> dict:
         FROM plots pl
         JOIN plot_ownership pwo ON pwo.plot_id = pl.plot_id
         WHERE pwo.garden_id = %s
+          AND (%s::bigint IS NULL OR pwo.owner_user_id = %s)
           AND pl.plot_kind <> 'container'
           AND NOT EXISTS (
               SELECT 1
@@ -118,10 +123,11 @@ def get_statistics_actions(db: DB, request: Request) -> dict:
               JOIN plant_ownership assignment_po ON assignment_po.plt_id = pp.plt_id
               WHERE pp.plot_id = pl.plot_id
                 AND assignment_po.garden_id = %s
+                AND (%s::bigint IS NULL OR assignment_po.owner_user_id = %s)
           )
         ORDER BY pl.zone_code, pl.plot_id
         """,
-        (garden_id, garden_id),
+        (garden_id, owner_id, owner_id, garden_id, owner_id, owner_id),
     ).fetchall()
     zone_empties: dict[str, list[str]] = {}
     for r in empty_rows:
@@ -137,9 +143,10 @@ def get_statistics_actions(db: DB, request: Request) -> dict:
         SELECT p.bloom_month
         FROM plants p
         JOIN plant_ownership po ON po.plt_id = p.plt_id
-        WHERE po.garden_id = %s AND p.bloom_month != ''
+        WHERE po.garden_id = %s AND (%s::bigint IS NULL OR po.owner_user_id = %s)
+          AND p.bloom_month != ''
         """,
-        (garden_id,),
+        (garden_id, owner_id, owner_id),
     ).fetchall()
     covered_months: set[int] = set()
     for r in bloom_rows:
@@ -153,11 +160,12 @@ def get_statistics_actions(db: DB, request: Request) -> dict:
         FROM plants p
         JOIN plant_ownership po ON po.plt_id = p.plt_id
         WHERE po.garden_id = %s
+          AND (%s::bigint IS NULL OR po.owner_user_id = %s)
           AND (p.year_planted IS NULL OR p.year_planted = '')
         ORDER BY p.name
         LIMIT 50
         """,
-        (garden_id,),
+        (garden_id, owner_id, owner_id),
     ).fetchall()
     no_year_plants = [{"plt_id": r["plt_id"], "name": r["name"]} for r in no_year]
 
@@ -173,11 +181,13 @@ def get_statistics_actions(db: DB, request: Request) -> dict:
             AND je.garden_id = %s
             AND je.event_type IN ('observed', 'bloomed')
             AND je.occurred_on >= %s
-        WHERE po.garden_id = %s AND je.id IS NULL
+        WHERE po.garden_id = %s
+          AND (%s::bigint IS NULL OR po.owner_user_id = %s)
+          AND je.id IS NULL
         ORDER BY p.name
         LIMIT 50
         """,
-        (garden_id, stale_cutoff, garden_id),
+        (garden_id, stale_cutoff, garden_id, owner_id, owner_id),
     ).fetchall()
     stale_plants = [{"plt_id": r["plt_id"], "name": r["name"]} for r in stale]
 
@@ -188,6 +198,7 @@ def get_statistics_actions(db: DB, request: Request) -> dict:
         FROM plants p
         JOIN plant_ownership po ON po.plt_id = p.plt_id
         WHERE po.garden_id = %s
+          AND (%s::bigint IS NULL OR po.owner_user_id = %s)
           AND (
             (p.light IS NULL OR p.light = '')
             OR (p.hardiness IS NULL OR p.hardiness = '')
@@ -195,7 +206,7 @@ def get_statistics_actions(db: DB, request: Request) -> dict:
         ORDER BY p.name
         LIMIT 50
         """,
-        (garden_id,),
+        (garden_id, owner_id, owner_id),
     ).fetchall()
     missing_care_plants = []
     for r in missing_care:
@@ -261,7 +272,12 @@ def get_statistics_reports(
     context = _auth_context(request)
     garden_id = _active_garden_id(context)
     try:
-        return get_gardener_reports(db, garden_id=garden_id, zone_code=zone_code)
+        return get_gardener_reports(
+            db,
+            garden_id=garden_id,
+            zone_code=zone_code,
+            owner_user_id=visible_owner_user_id(context),
+        )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

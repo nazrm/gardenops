@@ -87,6 +87,8 @@ def _is_safe_webhook_url(url: str, *, allow_http: bool = False) -> bool:
     allowed_schemes = {"https"} if not allow_http else {"http", "https"}
     if parsed.scheme not in allowed_schemes:
         return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
     hostname = parsed.hostname or ""
     if not hostname:
         return False
@@ -193,6 +195,10 @@ def _minimize_payload(value: Any, *, key: str = "") -> Any:
         return _hash_identifier(normalized_key, value)
     if normalized_key in _PATH_KEYS:
         return redact_external_log_text(value, 300)
+    if normalized_key == "detail":
+        # Audit detail may contain JSON-encoded lifecycle fields. Treat the
+        # whole opaque value as private instead of relying on text regexes.
+        return "[omitted]"
     if normalized_key in _TEXT_KEYS:
         return redact_sensitive_text(value, 300)
     if isinstance(value, str):
@@ -212,9 +218,18 @@ def _destination_label() -> str:
     if not raw:
         return ""
     parsed = urlsplit(raw)
-    if not parsed.scheme or not parsed.netloc:
-        return raw[:120]
-    return f"{parsed.scheme}://{parsed.netloc}"
+    if not parsed.scheme or not parsed.hostname:
+        return "invalid destination"
+    try:
+        port = parsed.port
+    except ValueError:
+        return "invalid destination"
+    authority = parsed.hostname
+    if ":" in authority:
+        authority = f"[{authority}]"
+    if port is not None:
+        authority = f"{authority}:{port}"
+    return f"{parsed.scheme}://{authority}"
 
 
 def _timestamp_from_payload(envelope: dict[str, Any]) -> str:
@@ -413,6 +428,9 @@ def ensure_security_metrics_snapshot_enqueued(*, force: bool = False) -> bool:
 
 def _deliver_payload(payload_json: str) -> None:
     url = _webhook_url()
+    parsed_url = urlsplit(url)
+    if parsed_url.username is not None or parsed_url.password is not None:
+        raise RuntimeError("Security telemetry webhook must not contain user information")
     delivery_format = _delivery_format()
     app_env = os.environ.get("APP_ENV", "").strip().lower()
     allow_http = app_env == "test"
@@ -444,7 +462,7 @@ def _deliver_payload(payload_json: str) -> None:
             status = getattr(response, "status", None) or response.getcode()
             if int(status) < 200 or int(status) >= 300:
                 raise RuntimeError(f"Security telemetry sink returned HTTP {status}")
-            response.read()
+            response.read(1)
     except urllib.error.HTTPError as exc:
         if exc.code in _REDIRECT_STATUS_CODES:
             raise RuntimeError(f"Security telemetry sink redirected with HTTP {exc.code}") from exc

@@ -9,25 +9,18 @@ PREVIOUS_LINK="$RELEASE_ROOT/previous"
 ENV_FILE=${GARDENOPS_ENV_FILE:-/etc/gardenops.env}
 SERVICE=${GARDENOPS_SERVICE:-gardenops.service}
 SERVICE_USER=${GARDENOPS_SERVICE_USER:-gardenops}
-SERVICE_GROUP=${GARDENOPS_SERVICE_GROUP:-gardenops}
-BUILD_USER=${GARDENOPS_BUILD_USER:-ole}
-PERSISTENT_ROOT=${GARDENOPS_PERSISTENT_ROOT:-/opt/gardenops}
 PREFLIGHT=${GARDENOPS_PREFLIGHT:-/usr/local/sbin/gardenops-release-preflight}
 DEFAULT_LOCK_DIR=/run/gardenops
 LOCK_FILE=${GARDENOPS_DEPLOY_LOCK:-$DEFAULT_LOCK_DIR/deploy.lock}
-UV=${GARDENOPS_UV:-/usr/local/bin/uv}
-NPM=${GARDENOPS_NPM:-/usr/local/bin/npm}
 
 usage() {
     cat <<'EOF'
 usage: gardenops-atomic-deploy COMMAND [REVISION]
 
 Commands:
-  prepare [REVISION]   Build and validate an immutable release (default: origin/main)
   activate REVISION    Migrate, validate, and switch to a prepared release
   activate-if-current REVISION PREVIOUS  Activate only if current still matches PREVIOUS
   binding             Print control repository, release root and service
-  deploy [REVISION]    Prepare and activate a release (default: origin/main)
   rollback             Switch to the previous release when migrations are identical
 EOF
 }
@@ -79,10 +72,6 @@ release_for_revision() {
     printf '%s/%s\n' "$RELEASES_DIR" "$sha"
 }
 
-as_build_user() {
-    /usr/sbin/runuser -u "$BUILD_USER" -- "$@"
-}
-
 with_release_env() {
     local release=$1
     shift
@@ -117,56 +106,6 @@ atomic_link() {
     local temporary="$link.new.$$"
     ln -s "$target" "$temporary"
     mv -Tf "$temporary" "$link"
-}
-
-prepare_release() {
-    local revision=${1:-origin/main}
-    local sha release build_dir
-    sha=$(resolve_revision "$revision")
-    release="$RELEASES_DIR/$sha"
-    if [[ -f "$release/RELEASE_READY" ]]; then
-        preflight_release "$release"
-        echo "$release"
-        return
-    fi
-
-    build_dir="$release"
-    install -d -o root -g "$SERVICE_GROUP" -m 0755 "$RELEASE_ROOT" "$RELEASES_DIR"
-    rm -rf -- "$build_dir"
-    install -d -o "$BUILD_USER" -g "$SERVICE_GROUP" -m 0750 "$build_dir"
-    trap "rm -rf -- '$build_dir'" EXIT
-
-    git -C "$CONTROL_REPO" archive "$sha" | tar -x -C "$build_dir"
-    chown -R "$BUILD_USER:$SERVICE_GROUP" "$build_dir"
-    as_build_user bash -c \
-        'set -euo pipefail; umask 0027; cd "$1"; uv=$2; shift 2; UV_CACHE_DIR=/tmp/gardenops-uv-cache "$uv" sync --locked --no-dev "$@"' \
-        bash "$build_dir" "$UV"
-    as_build_user bash -c \
-        'set -euo pipefail; umask 0027; cd "$1/frontend"; "$2" ci --ignore-scripts; "$2" run build' \
-        bash "$build_dir" "$NPM"
-    rm -rf -- "$build_dir/frontend/node_modules"
-
-    ln -s "$PERSISTENT_ROOT/logs" "$build_dir/logs"
-    ln -s "$PERSISTENT_ROOT/media_uploads" "$build_dir/media_uploads"
-    chown -hR "root:$SERVICE_GROUP" "$build_dir"
-    chmod -R u=rwX,g=rX,o= "$build_dir"
-    write_release_metadata "$build_dir/RELEASE_COMMIT" "$sha"
-    write_release_metadata "$build_dir/RELEASE_PROFILE" "core"
-
-    preflight_release "$release"
-    write_release_metadata "$build_dir/RELEASE_READY" ""
-    trap - EXIT
-    echo "$release"
-}
-
-write_release_metadata() {
-    local destination=$1 value=$2 temporary
-    # Never open a build-controlled entry as root, even if it appears regular.
-    temporary=$(mktemp "$RELEASE_ROOT/.metadata.XXXXXXXX")
-    printf '%s\n' "$value" > "$temporary"
-    chown "root:$SERVICE_GROUP" "$temporary"
-    chmod 0640 "$temporary"
-    mv -Tf -- "$temporary" "$destination"
 }
 
 wait_for_health() {
@@ -283,17 +222,12 @@ main() {
                 || die "current release changed; refusing activation"
             activate_release "$2"
             ;;
-        prepare)
-            prepare_release "${2:-origin/main}"
-            ;;
         activate)
             [[ $# -eq 2 ]] || die "activate requires a revision"
             activate_release "$2"
             ;;
-        deploy)
-            local revision=${2:-origin/main}
-            prepare_release "$revision" >/dev/null
-            activate_release "$revision"
+        prepare|deploy)
+            die "source preparation is disabled; use the isolated host-gardenops-local-build path"
             ;;
         rollback)
             [[ $# -eq 1 ]] || die "rollback takes no revision"

@@ -734,6 +734,25 @@ class TestExportImport(BaseApiTest):
         self.assertIn("text/csv", response.headers["content-type"])
         self.assertIn("name", response.text)
 
+    def test_export_plants_csv_escapes_formula_after_leading_whitespace(self) -> None:
+        conn = db.get_db()
+        try:
+            conn.execute(
+                "UPDATE plants SET name = %s WHERE plt_id = %s",
+                (' \t=HYPERLINK("https://example.invalid")', "PLT-TEST"),
+            )
+            conn.commit()
+        finally:
+            db.return_db(conn)
+        response = self.client.get("/api/plants/export-csv")
+        self.assertEqual(response.status_code, 200)
+        row = next(
+            item
+            for item in csv.DictReader(io.StringIO(response.text))
+            if item["plt_id"] == "PLT-TEST"
+        )
+        self.assertTrue(row["name"].startswith("' \t="))
+
     def test_export_plants_csv_includes_all_fields_and_plot_assignments(self) -> None:
         conn = db.get_db()
         try:
@@ -1748,7 +1767,13 @@ class TestExportImport(BaseApiTest):
         </html>
         """.encode()
 
-        def fake_fetch(raw_url: str, *, max_bytes: int, accept_prefixes: tuple[str, ...]):
+        def fake_fetch(
+            raw_url: str,
+            *,
+            max_bytes: int,
+            accept_prefixes: tuple[str, ...],
+            deadline: float | None = None,
+        ):
             if raw_url == page_url:
                 return page_url, "text/html", html
             if raw_url == image_url:
@@ -1763,3 +1788,31 @@ class TestExportImport(BaseApiTest):
         self.assertEqual(prepared.source_page_url, page_url)
         self.assertEqual(prepared.source_image_url, image_url)
         self.assertEqual(prepared.prepared_asset.mime_type, "image/png")
+
+    def test_cover_import_limits_remote_image_attempts(self) -> None:
+        page_url = "https://www.rhs.org.uk/plants/123/rosa-canina"
+        html = (
+            "<html><title>Rosa canina</title>"
+            + "".join(f'<img src="/plants/rosa-canina-{i}.png">' for i in range(100))
+            + "</html>"
+        ).encode()
+        requests: list[str] = []
+
+        def fake_fetch(
+            raw_url: str,
+            *,
+            max_bytes: int,
+            accept_prefixes: tuple[str, ...],
+            deadline: float | None = None,
+        ):
+            requests.append(raw_url)
+            if raw_url == page_url:
+                return page_url, "text/html", html
+            raise HTTPException(status_code=422, detail="image unavailable")
+
+        with patch(
+            "gardenops.services.plant_cover_import._fetch_remote_response", side_effect=fake_fetch
+        ):
+            with self.assertRaises(HTTPException):
+                discover_cover_from_plant_link(page_url, "Rosa canina")
+        self.assertEqual(len(requests), 9)

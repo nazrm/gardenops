@@ -17,6 +17,7 @@ from gardenops.router_helpers import (
 from gardenops.router_helpers import (
     require_write as _require_write,
 )
+from gardenops.router_helpers import visible_owner_user_id
 from gardenops.services.attention import set_user_attention_state
 from gardenops.services.attention.types import attention_request_clock
 from gardenops.services.notification_service import (
@@ -31,6 +32,10 @@ from gardenops.services.weather_service import (
     forecast_without_cache_status,
     get_cached_forecast,
     get_or_fetch_forecast,
+)
+from gardenops.services.weather_visibility import (
+    visible_weather_alert_metadata,
+    visible_weather_alert_rows,
 )
 from gardenops.sql_dates import offset_days_iso
 
@@ -59,15 +64,19 @@ def _get_garden_location(db: DbConn, garden_id: int) -> tuple[float, float]:
     return (float(row["latitude"]), float(row["longitude"]))
 
 
-def _serialize_alert(row: dict[str, Any], plant_ids: list[str]) -> dict:
+def _serialize_alert(
+    row: dict[str, Any], plant_ids: list[str], *, owner_user_id: int | None = None
+) -> dict:
     metadata: dict = {}
     try:
-        metadata = json.loads(row["metadata_json"] or "{}")
+        parsed_metadata = json.loads(row["metadata_json"] or "{}")
+        metadata = parsed_metadata if isinstance(parsed_metadata, dict) else {}
     except (
         json.JSONDecodeError,
         TypeError,
     ):
         pass
+    metadata = visible_weather_alert_metadata(metadata, plant_ids, owner_user_id=owner_user_id)
     return {
         "id": int(row["id"]),
         "garden_id": int(row["garden_id"]),
@@ -100,6 +109,7 @@ def _load_active_alerts(
     garden_id: int,
     *,
     user_id: int | None = None,
+    owner_user_id: int | None = None,
 ) -> list[dict]:
     """Load active (non-dismissed, not expired) alerts with linked plants."""
     _now_ms, today_iso = _weather_request_clock()
@@ -138,24 +148,12 @@ def _load_active_alerts(
             (garden_id, today_iso, user_id),
         ).fetchall()
 
-    plant_ids_by_alert: dict[int, list[str]] = {int(row["id"]): [] for row in rows}
-    if plant_ids_by_alert:
-        plant_rows = db.execute(
-            """
-            SELECT alert_id, plt_id
-            FROM weather_alert_plants
-            WHERE alert_id = ANY(%s)
-            ORDER BY alert_id ASC, plt_id ASC
-            """,
-            (list(plant_ids_by_alert),),
-        ).fetchall()
-        for plant_row in plant_rows:
-            plant_ids_by_alert[int(plant_row["alert_id"])].append(str(plant_row["plt_id"]))
-
-    result: list[dict] = []
-    for row in rows:
-        result.append(_serialize_alert(row, plant_ids_by_alert[int(row["id"])]))
-    return result
+    return [
+        _serialize_alert(row, plant_ids, owner_user_id=owner_user_id)
+        for row, plant_ids in visible_weather_alert_rows(
+            db, garden_id, rows, owner_user_id=owner_user_id
+        )
+    ]
 
 
 # ── Endpoints ────────────────────────────────────────────────
@@ -188,7 +186,12 @@ def get_alerts(request: Request, db: DB) -> dict:
     """List active (non-dismissed) weather alerts."""
     context = _auth_context(request)
     garden_id = _active_garden_id(context)
-    alerts = _load_active_alerts(db, garden_id, user_id=context.user_id)
+    alerts = _load_active_alerts(
+        db,
+        garden_id,
+        user_id=context.user_id,
+        owner_user_id=visible_owner_user_id(context),
+    )
     return {"alerts": alerts, "total": len(alerts)}
 
 
@@ -319,21 +322,28 @@ def get_summary(request: Request, db: DB) -> dict:
             )
 
     # Active alerts
-    alerts = _load_active_alerts(db, garden_id, user_id=context.user_id)
+    owner_user_id = visible_owner_user_id(context)
+    alerts = _load_active_alerts(
+        db, garden_id, user_id=context.user_id, owner_user_id=owner_user_id
+    )
 
     # Frost-vulnerable plants (if any frost alert active)
     frost_plants: list[dict] = []
     for alert in alerts:
         if alert["alert_type"] == "frost_warning":
             coldest = alert.get("metadata", {}).get("coldest", 0)
-            frost_plants = find_frost_vulnerable_plants(db, garden_id, float(coldest))
+            frost_plants = find_frost_vulnerable_plants(
+                db, garden_id, float(coldest), owner_user_id=owner_user_id
+            )
             break
 
     # Watering-sensitive plants (if dry/rain alert active)
     watering_plants: list[dict] = []
     for alert in alerts:
         if alert["alert_type"] in ("heat_wave", "dry_spell", "rain_surplus"):
-            watering_plants = find_watering_sensitive_plants(db, garden_id)
+            watering_plants = find_watering_sensitive_plants(
+                db, garden_id, owner_user_id=owner_user_id
+            )
             break
 
     return {

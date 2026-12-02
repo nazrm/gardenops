@@ -86,6 +86,8 @@ def _load_recent_harvest_context(
     db: DbConn,
     garden_id: int,
     plot_ids: list[str],
+    *,
+    owner_user_id: int | None = None,
 ) -> dict[str, dict[str, str]]:
     if not plot_ids:
         return {}
@@ -96,11 +98,13 @@ def _load_recent_harvest_context(
         FROM harvest_entry_plots hep
         JOIN harvest_entries he ON he.id = hep.entry_id
         LEFT JOIN harvest_entry_plants hp ON hp.entry_id = he.id
+        LEFT JOIN plant_ownership po ON po.plt_id = hp.plt_id AND po.garden_id = %s
         LEFT JOIN plants p ON p.plt_id = hp.plt_id
         WHERE he.garden_id = %s AND hep.plot_id IN ({placeholders})
+          AND (%s::bigint IS NULL OR po.owner_user_id = %s)
         ORDER BY hep.plot_id, he.occurred_on DESC, he.id DESC
         """,
-        [garden_id, *plot_ids],
+        [garden_id, garden_id, *plot_ids, owner_user_id, owner_user_id],
     ).fetchall()
 
     contexts: dict[str, dict[str, str]] = {}
@@ -166,6 +170,8 @@ def check_companions(
     garden_id: int,
     plot_id: str,
     candidate_plt_id: str,
+    *,
+    owner_user_id: int | None = None,
 ) -> dict:
     """Check companion/conflict for a candidate in a given plot.
 
@@ -178,9 +184,10 @@ def check_companions(
         FROM plants p
         JOIN plant_ownership po ON po.plt_id = p.plt_id
         WHERE p.plt_id = %s AND po.garden_id = %s
+          AND (%s::bigint IS NULL OR po.owner_user_id = %s)
         LIMIT 1
         """,
-        (candidate_plt_id, garden_id),
+        (candidate_plt_id, garden_id, owner_user_id, owner_user_id),
     ).fetchone()
     if not candidate:
         return {"companions": [], "conflicts": []}
@@ -193,10 +200,21 @@ def check_companions(
         SELECT DISTINCT p.category
         FROM plot_plants pp
         JOIN plants p ON p.plt_id = pp.plt_id
+        JOIN plant_ownership po ON po.plt_id = p.plt_id
         JOIN plot_ownership pwo ON pwo.plot_id = pp.plot_id
-        WHERE pp.plot_id = %s AND pwo.garden_id = %s
+        WHERE pp.plot_id = %s AND pwo.garden_id = %s AND po.garden_id = %s
+          AND (%s::bigint IS NULL OR pwo.owner_user_id = %s)
+          AND (%s::bigint IS NULL OR po.owner_user_id = %s)
         """,
-        (plot_id, garden_id),
+        (
+            plot_id,
+            garden_id,
+            garden_id,
+            owner_user_id,
+            owner_user_id,
+            owner_user_id,
+            owner_user_id,
+        ),
     ).fetchall()
 
     companions: list[dict[str, str]] = []
@@ -217,6 +235,8 @@ def check_companions(
 def _build_garden_profile(
     db: DbConn,
     garden_id: int,
+    *,
+    owner_user_id: int | None = None,
 ) -> dict:
     """Analyze the existing garden to build a profile."""
     # Count plots
@@ -226,8 +246,9 @@ def _build_garden_profile(
         FROM plots pl
         JOIN plot_ownership po ON po.plot_id = pl.plot_id
         WHERE po.garden_id = %s AND pl.plot_kind <> 'container'
+          AND (%s::bigint IS NULL OR po.owner_user_id = %s)
         """,
-        (garden_id,),
+        (garden_id, owner_user_id, owner_user_id),
     ).fetchone()
     assert total_plots_row is not None
     total_plots = total_plots_row["cnt"]
@@ -238,9 +259,12 @@ def _build_garden_profile(
         FROM plot_plants pp
         JOIN plots pl ON pl.plot_id = pp.plot_id
         JOIN plot_ownership pwo ON pwo.plot_id = pp.plot_id
-        WHERE pwo.garden_id = %s AND pl.plot_kind <> 'container'
+        JOIN plant_ownership po ON po.plt_id = pp.plt_id
+        WHERE pwo.garden_id = %s AND po.garden_id = %s AND pl.plot_kind <> 'container'
+          AND (%s::bigint IS NULL OR pwo.owner_user_id = %s)
+          AND (%s::bigint IS NULL OR po.owner_user_id = %s)
         """,
-        (garden_id,),
+        (garden_id, garden_id, owner_user_id, owner_user_id, owner_user_id, owner_user_id),
     ).fetchone()
     assert planted_plots_row is not None
     planted_plots = planted_plots_row["cnt"]
@@ -256,10 +280,12 @@ def _build_garden_profile(
         JOIN plot_plants pp ON pp.plt_id = p.plt_id
         JOIN plot_ownership pwo ON pwo.plot_id = pp.plot_id
         WHERE po.garden_id = %s AND pwo.garden_id = %s
+          AND (%s::bigint IS NULL OR po.owner_user_id = %s)
+          AND (%s::bigint IS NULL OR pwo.owner_user_id = %s)
         GROUP BY p.category
         ORDER BY cnt DESC
         """,
-        (garden_id, garden_id),
+        (garden_id, garden_id, owner_user_id, owner_user_id, owner_user_id, owner_user_id),
     ).fetchall()
     categories: dict[str, int] = {}
     for r in cat_rows:
@@ -275,9 +301,11 @@ def _build_garden_profile(
         JOIN plot_plants pp ON pp.plt_id = p.plt_id
         JOIN plot_ownership pwo ON pwo.plot_id = pp.plot_id
         WHERE po.garden_id = %s AND pwo.garden_id = %s
+          AND (%s::bigint IS NULL OR po.owner_user_id = %s)
+          AND (%s::bigint IS NULL OR pwo.owner_user_id = %s)
           AND p.bloom_month IS NOT NULL AND p.bloom_month != ''
         """,
-        (garden_id, garden_id),
+        (garden_id, garden_id, owner_user_id, owner_user_id, owner_user_id, owner_user_id),
     ).fetchall()
     bloom_coverage: set[int] = set()
     for r in bloom_rows:
@@ -293,11 +321,13 @@ def _build_garden_profile(
         JOIN plot_plants pp ON pp.plt_id = p.plt_id
         JOIN plot_ownership pwo ON pwo.plot_id = pp.plot_id
         WHERE po.garden_id = %s AND pwo.garden_id = %s
+          AND (%s::bigint IS NULL OR po.owner_user_id = %s)
+          AND (%s::bigint IS NULL OR pwo.owner_user_id = %s)
           AND p.color IS NOT NULL AND p.color != ''
         GROUP BY p.color
         ORDER BY cnt DESC
         """,
-        (garden_id, garden_id),
+        (garden_id, garden_id, owner_user_id, owner_user_id, owner_user_id, owner_user_id),
     ).fetchall()
     colors: dict[str, int] = {}
     for r in color_rows:
@@ -312,9 +342,11 @@ def _build_garden_profile(
         JOIN plot_plants pp ON pp.plt_id = p.plt_id
         JOIN plot_ownership pwo ON pwo.plot_id = pp.plot_id
         WHERE po.garden_id = %s AND pwo.garden_id = %s
+          AND (%s::bigint IS NULL OR po.owner_user_id = %s)
+          AND (%s::bigint IS NULL OR pwo.owner_user_id = %s)
           AND p.hardiness IS NOT NULL AND p.hardiness != ''
         """,
-        (garden_id, garden_id),
+        (garden_id, garden_id, owner_user_id, owner_user_id, owner_user_id, owner_user_id),
     ).fetchall()
     h_levels = [_parse_hardiness_level(r["hardiness"]) for r in hardiness_rows]
     h_levels = [h for h in h_levels if h > 0]
@@ -332,8 +364,10 @@ def _build_garden_profile(
         JOIN plot_plants pp ON pp.plt_id = p.plt_id
         JOIN plot_ownership pwo ON pwo.plot_id = pp.plot_id
         WHERE po.garden_id = %s AND pwo.garden_id = %s
+          AND (%s::bigint IS NULL OR po.owner_user_id = %s)
+          AND (%s::bigint IS NULL OR pwo.owner_user_id = %s)
         """,
-        (garden_id, garden_id),
+        (garden_id, garden_id, owner_user_id, owner_user_id, owner_user_id, owner_user_id),
     ).fetchone()
     assert deer_rows is not None
     deer_resistant_count = deer_rows["resistant"] or 0
@@ -359,6 +393,8 @@ def get_planting_suggestions(
     target_plot_id: str | None = None,
     goal: str | None = None,
     limit: int = 10,
+    *,
+    owner_user_id: int | None = None,
 ) -> dict:
     """Generate planting suggestions for empty/weak plots.
 
@@ -368,7 +404,7 @@ def get_planting_suggestions(
         "garden_stats": { "total_plots": N, "empty_plots": N, "planted_plots": N },
     }
     """
-    profile = _build_garden_profile(db, garden_id)
+    profile = _build_garden_profile(db, garden_id, owner_user_id=owner_user_id)
 
     # 1. Find target plots
     if target_plot_id:
@@ -378,9 +414,10 @@ def get_planting_suggestions(
             FROM plots pl
             JOIN plot_ownership pwo ON pwo.plot_id = pl.plot_id
             WHERE pwo.garden_id = %s AND pl.plot_id = %s
+              AND (%s::bigint IS NULL OR pwo.owner_user_id = %s)
               AND pl.plot_kind <> 'container'
             """,
-            (garden_id, target_plot_id),
+            (garden_id, target_plot_id, owner_user_id, owner_user_id),
         ).fetchall()
     else:
         target_rows = db.execute(
@@ -388,14 +425,20 @@ def get_planting_suggestions(
             SELECT pl.plot_id, pl.zone_code, pl.zone_name
             FROM plots pl
             JOIN plot_ownership pwo ON pwo.plot_id = pl.plot_id
-            LEFT JOIN plot_plants pp ON pp.plot_id = pl.plot_id
+            LEFT JOIN (
+                SELECT pp.plot_id, pp.plt_id
+                FROM plot_plants pp
+                JOIN plant_ownership po ON po.plt_id = pp.plt_id AND po.garden_id = %s
+                WHERE %s::bigint IS NULL OR po.owner_user_id = %s
+            ) pp ON pp.plot_id = pl.plot_id
             WHERE pwo.garden_id = %s AND pl.plot_kind <> 'container'
+              AND (%s::bigint IS NULL OR pwo.owner_user_id = %s)
             GROUP BY pl.plot_id, pl.zone_code, pl.zone_name
             HAVING COUNT(pp.plt_id) <= 1
             ORDER BY COUNT(pp.plt_id), pl.zone_code, pl.plot_id
             LIMIT 20
             """,
-            (garden_id,),
+            (garden_id, owner_user_id, owner_user_id, garden_id, owner_user_id, owner_user_id),
         ).fetchall()
 
     # 2. Find candidate plants (owned but not placed in any plot)
@@ -407,8 +450,9 @@ def get_planting_suggestions(
         JOIN plant_ownership po ON po.plt_id = p.plt_id
         LEFT JOIN plot_plants pp ON pp.plt_id = p.plt_id
         WHERE po.garden_id = %s AND pp.plot_id IS NULL
+          AND (%s::bigint IS NULL OR po.owner_user_id = %s)
         """,
-        (garden_id,),
+        (garden_id, owner_user_id, owner_user_id),
     ).fetchall()
 
     if not candidates:
@@ -420,8 +464,9 @@ def get_planting_suggestions(
             FROM plants p
             JOIN plant_ownership po ON po.plt_id = p.plt_id
             WHERE po.garden_id = %s
+              AND (%s::bigint IS NULL OR po.owner_user_id = %s)
             """,
-            (garden_id,),
+            (garden_id, owner_user_id, owner_user_id),
         ).fetchall()
 
     bloom_gaps = set(profile["bloom_gaps"])
@@ -433,6 +478,7 @@ def get_planting_suggestions(
         db,
         garden_id,
         [str(row["plot_id"]) for row in target_rows],
+        owner_user_id=owner_user_id,
     )
 
     # 3. Score candidates for each target plot
@@ -446,14 +492,17 @@ def get_planting_suggestions(
             SELECT p.category, COUNT(*) AS cnt
             FROM plot_plants pp
             JOIN plants p ON p.plt_id = pp.plt_id
+            JOIN plant_ownership po ON po.plt_id = p.plt_id
             JOIN plots pl ON pl.plot_id = pp.plot_id
             JOIN plot_ownership pwo ON pwo.plot_id = pl.plot_id
-            WHERE pwo.garden_id = %s AND pl.zone_code = %s
+            WHERE pwo.garden_id = %s AND po.garden_id = pwo.garden_id AND pl.zone_code = %s
+              AND (%s::bigint IS NULL OR pwo.owner_user_id = %s)
+              AND (%s::bigint IS NULL OR po.owner_user_id = %s)
               AND pl.plot_kind <> 'container'
             GROUP BY p.category
             ORDER BY cnt DESC
             """,
-            (garden_id, zone_code),
+            (garden_id, zone_code, owner_user_id, owner_user_id, owner_user_id, owner_user_id),
         ).fetchall()
         zone_dominant = _normalize_category(zone_cats[0]["category"] if zone_cats else "")
         harvest_context = recent_harvest_context.get(plot_id)
@@ -551,6 +600,7 @@ def get_planting_suggestions(
                 garden_id,
                 plot_id,
                 c["plt_id"],
+                owner_user_id=owner_user_id,
             )
             if companion_info["companions"]:
                 n = len(companion_info["companions"])

@@ -13,6 +13,7 @@ from gardenops.router_helpers import (
 from gardenops.router_helpers import (
     auth_context as _auth_context,
 )
+from gardenops.router_helpers import visible_owner_user_id
 from gardenops.services.planting_planner import (
     _build_garden_profile,
     check_companions,
@@ -45,6 +46,7 @@ def planner_suggestions(
         target_plot_id=plot_id,
         goal=goal,
         limit=limit,
+        owner_user_id=visible_owner_user_id(context),
     )
 
 
@@ -58,7 +60,9 @@ def planner_companions(
     """Check companion/conflict for a candidate in a given plot."""
     context = _auth_context(request)
     garden_id = _active_garden_id(context)
-    return check_companions(conn, garden_id, plot_id, plt_id)
+    return check_companions(
+        conn, garden_id, plot_id, plt_id, owner_user_id=visible_owner_user_id(context)
+    )
 
 
 @router.get("/planner/garden-profile")
@@ -69,7 +73,7 @@ def planner_garden_profile(
     """Garden analysis: bloom coverage, category distribution, gaps."""
     context = _auth_context(request)
     garden_id = _active_garden_id(context)
-    return _build_garden_profile(conn, garden_id)
+    return _build_garden_profile(conn, garden_id, owner_user_id=visible_owner_user_id(context))
 
 
 @router.get("/planner/goal")

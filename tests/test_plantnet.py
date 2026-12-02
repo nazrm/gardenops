@@ -182,6 +182,16 @@ class TestIdentify(unittest.TestCase):
             identify(b"", "leaf", "key")
 
     @patch("gardenops.services.plantnet.urllib.request.build_opener")
+    def test_oversized_provider_response_is_rejected(self, mock_build_opener: MagicMock) -> None:
+        response = MagicMock()
+        response.read.return_value = b"x" * (1024 * 1024 + 1)
+        mock_build_opener.return_value.open.return_value.__enter__.return_value = response
+        with self.assertRaises(PlantNetError) as denied:
+            identify(b"fake-jpeg", "leaf", "key")
+        self.assertIn("exceeds", denied.exception.detail)
+        response.read.assert_called_once_with(1024 * 1024 + 1)
+
+    @patch("gardenops.services.plantnet.urllib.request.build_opener")
     def test_successful_identification(self, mock_build_opener: MagicMock) -> None:
         mock_resp = MagicMock()
         mock_resp.read.return_value = _plantnet_response(0.907, "Rosa canina", 498)

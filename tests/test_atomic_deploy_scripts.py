@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -13,38 +12,29 @@ PREFLIGHT = ROOT / "deploy" / "gardenops-release-preflight"
 DEPLOY = ROOT / "deploy" / "gardenops-atomic-deploy"
 
 
-def test_release_metadata_replaces_symlinks_without_touching_targets(tmp_path: Path) -> None:
+@pytest.mark.parametrize("command", ["prepare", "deploy"])
+def test_atomic_deploy_refuses_legacy_source_preparation(command: str) -> None:
     script = DEPLOY.read_text(encoding="utf-8")
-    function = re.search(r"write_release_metadata\(\) \{.*?\n\}", script, re.S)
-    assert function is not None
-    victim = tmp_path / "unrelated"
-    victim.write_text("unchanged", encoding="utf-8")
-    release = tmp_path / "release"
-    release.mkdir()
-    for name in ("RELEASE_COMMIT", "RELEASE_READY"):
-        target = release / name
-        target.symlink_to(victim)
-        result = subprocess.run(
-            [
-                "bash",
-                "-c",
-                "set -euo pipefail\nchown() { :; }\n"
-                + function.group()
-                + '\nwrite_release_metadata "$1" "$2"',
-                "bash",
-                str(target),
-                "commit",
-            ],
-            env={**os.environ, "RELEASE_ROOT": str(tmp_path), "SERVICE_GROUP": "unused"},
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert result.returncode == 0, result.stderr
-        assert victim.read_text(encoding="utf-8") == "unchanged"
-        assert not target.is_symlink()
-        assert target.read_text(encoding="utf-8") == "commit\n"
-    assert not list(tmp_path.glob(".metadata.*"))
+    assert "prepare_release()" not in script
+    assert "write_release_metadata()" not in script
+    assert "as_build_user()" not in script
+    message = "source preparation is disabled; use the isolated host-gardenops-local-build path"
+    dispatcher = script[script.index("main() {") : script.index('\nmain "$@"')]
+    harness = """
+set -euo pipefail
+require_root() { :; }
+open_deploy_lock() { :; }
+die() { printf '%s\\n' "$1" >&2; exit 23; }
+"""
+    result = subprocess.run(
+        ["bash", "-c", harness + dispatcher + '\nmain "$1"', "bash", command],
+        env={**os.environ, "ENV_FILE": "/dev/null"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 23
+    assert message in result.stderr
 
 
 def _release_fixture(tmp_path: Path) -> Path:
@@ -106,8 +96,6 @@ def test_atomic_deploy_has_required_safety_gates() -> None:
     assert 'exec 9>"$LOCK_FILE"' not in script
     assert "lock path must not be a symbolic link" in script
     assert "lock directory must be root-owned and not group- or world-writable" in script
-    assert "umask 0027" in script
-    assert 'm 0755 "$RELEASE_ROOT" "$RELEASES_DIR"' in script
     assert 'preflight_release "$release"' in script
     assert 'check_backend_integrity.py" --allow-production' in script
     assert "X-Forwarded-Host: $health_host" in script
