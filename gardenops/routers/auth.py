@@ -2568,6 +2568,12 @@ def auth_mfa_disable(
     )
     if context.user_id is None:
         raise HTTPException(status_code=400, detail="Session auth user is required")
+    mfa_row = db.execute(
+        "SELECT mfa_totp_enabled FROM auth_users WHERE id = %s",
+        (context.user_id,),
+    ).fetchone()
+    if not mfa_row or not bool(int(mfa_row["mfa_totp_enabled"])):
+        raise HTTPException(status_code=409, detail="TOTP MFA is not enabled")
     disable_totp_mfa(db, user_id=context.user_id)
     _revoke_sessions_for_user(
         db,
@@ -2583,14 +2589,12 @@ def auth_mfa_disable(
             UPDATE auth_sessions
             SET
                 mfa_authenticated_at_ms = %s,
-                mfa_setup_required = %s,
-                reauthenticated_at_ms = %s
+                mfa_setup_required = %s
             WHERE token_hash = %s
             """,
             (
                 mfa_authenticated_at_ms,
                 1 if setup_required else 0,
-                current_timestamp_ms(),
                 context.session_token_hash,
             ),
         )

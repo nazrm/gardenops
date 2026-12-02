@@ -143,6 +143,8 @@ def _require_admin_health_access(request: Request) -> None:
     context = validate_request_auth(request)
     if context.role != "admin":
         raise HTTPException(status_code=403, detail="Admin role required")
+    if context.must_change_password:
+        raise HTTPException(status_code=403, detail="Password change is required")
     if context.mfa_setup_required:
         raise HTTPException(status_code=403, detail="Admin MFA setup is required")
     if (

@@ -211,17 +211,30 @@ def _totp_at(secret: str, counter: int) -> str:
 
 
 def verify_totp(secret: str, code: str, *, now_ms: int | None = None) -> bool:
+    return _matching_totp_counter(secret, code, now_ms=now_ms) is not None
+
+
+def _matching_totp_counter(
+    secret: str,
+    code: str,
+    *,
+    now_ms: int | None = None,
+    after_counter: int | None = None,
+) -> int | None:
     normalized = normalize_totp_code(code)
     if len(normalized) != _totp_digits():
-        return False
-    current_ms = now_ms or current_timestamp_ms()
+        return None
+    current_ms = current_timestamp_ms() if now_ms is None else now_ms
     counter = current_ms // (_totp_period_seconds() * 1000)
     window = _totp_time_window_steps()
     for offset in range(-window, window + 1):
-        candidate = _totp_at(secret, counter + offset)
+        step = counter + offset
+        if after_counter is not None and step <= after_counter:
+            continue
+        candidate = _totp_at(secret, step)
         if hmac.compare_digest(candidate, normalized):
-            return True
-    return False
+            return step
+    return None
 
 
 def verify_totp_with_replay_protection(
@@ -233,37 +246,26 @@ def verify_totp_with_replay_protection(
     now_ms: int | None = None,
 ) -> bool:
     """Verify TOTP code and prevent replay within the same time window."""
-    normalized = normalize_totp_code(code)
-    if len(normalized) != _totp_digits():
-        return False
-    current_ms = now_ms or current_timestamp_ms()
-    counter = current_ms // (_totp_period_seconds() * 1000)
-    window = _totp_time_window_steps()
-
     row = conn.execute(
         "SELECT last_totp_counter FROM auth_users WHERE id = %s",
         (user_id,),
     ).fetchone()
     last_counter = int(row["last_totp_counter"] or 0) if row and row["last_totp_counter"] else 0
 
-    for offset in range(-window, window + 1):
-        step = counter + offset
-        if step <= last_counter:
-            continue
-        candidate = _totp_at(secret, step)
-        if hmac.compare_digest(candidate, normalized):
-            updated = conn.execute(
-                """
-                UPDATE auth_users
-                SET last_totp_counter = %s
-                WHERE id = %s
-                  AND last_totp_counter < %s
-                RETURNING id
-                """,
-                (step, user_id, step),
-            ).fetchone()
-            return updated is not None
-    return False
+    step = _matching_totp_counter(secret, code, now_ms=now_ms, after_counter=last_counter)
+    if step is None:
+        return False
+    updated = conn.execute(
+        """
+        UPDATE auth_users
+        SET last_totp_counter = %s
+        WHERE id = %s
+          AND last_totp_counter < %s
+        RETURNING id
+        """,
+        (step, user_id, step),
+    ).fetchone()
+    return updated is not None
 
 
 def totp_provisioning_uri(*, username: str, secret: str) -> str:
@@ -411,13 +413,15 @@ def confirm_totp_enrollment(
         FROM auth_mfa_pending_enrollments
         WHERE user_id = %s
         LIMIT 1
+        FOR UPDATE
         """,
         (user_id,),
     ).fetchone()
     if not pending_row:
         raise ValueError("No pending MFA enrollment")
     secret = decrypt_mfa_secret(conn, str(pending_row["secret_ciphertext"]))
-    if not verify_totp(secret, code):
+    matched_counter = _matching_totp_counter(secret, code)
+    if matched_counter is None:
         raise ValueError("Invalid verification code")
     recovery_codes = generate_recovery_codes()
     conn.execute(
@@ -426,10 +430,11 @@ def confirm_totp_enrollment(
         SET
             mfa_totp_secret = %s,
             mfa_totp_enabled = 1,
+            last_totp_counter = %s,
             mfa_enrolled_at = CURRENT_TIMESTAMP
         WHERE id = %s
         """,
-        (encrypt_mfa_secret(conn, secret), user_id),
+        (encrypt_mfa_secret(conn, secret), matched_counter, user_id),
     )
     conn.execute(
         "DELETE FROM auth_mfa_pending_enrollments WHERE user_id = %s",

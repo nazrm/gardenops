@@ -479,7 +479,7 @@ def _check_hibp(password: str) -> bool:
             if len(parts) >= 2 and parts[0] == suffix:
                 return True
     except TimeoutError:
-        _logger.warning("HIBP password check timed out for prefix %s", prefix)
+        _logger.warning("HIBP password check timed out")
     except Exception:
         _logger.debug("HIBP check failed (network); allowing password")
     return False

@@ -3014,7 +3014,10 @@ _CSV_FORMULA_PREFIXES = {"=", "+", "-", "@", "\t", "\r", "\n"}
 
 def _sanitize_csv_value(value: str) -> str:
     """Prevent CSV formula injection by prefixing dangerous values with a single quote."""
-    if value and value[0] in _CSV_FORMULA_PREFIXES:
+    if value and (
+        value[0] in _CSV_FORMULA_PREFIXES
+        or value.lstrip(" \t\r\n\v\f\ufeff").startswith(("=", "+", "-", "@"))
+    ):
         return f"'{value}"
     return value
 

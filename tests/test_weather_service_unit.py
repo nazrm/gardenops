@@ -270,11 +270,19 @@ class TestAggregateMetTimeseries(unittest.TestCase):
 
 
 class TestFetchForecast(unittest.TestCase):
+    @patch.dict("os.environ", {"GARDENOPS_WEATHER_EXTERNAL_FETCH_ENABLED": "true"})
+    @patch("gardenops.services.weather_service.open_fixed_provider")
+    def test_oversized_met_response_is_rejected(self, mock_open) -> None:
+        response = mock_open.return_value.__enter__.return_value
+        response.read.return_value = b"x" * (4 * 1024 * 1024 + 1)
+        assert fetch_forecast(59.91, 10.75) == {}
+        response.read.assert_called_once_with(4 * 1024 * 1024 + 1)
+
     @patch.dict(
         "os.environ",
         {"GARDENOPS_WEATHER_EXTERNAL_FETCH_ENABLED": "true"},
     )
-    @patch("gardenops.services.weather_service.urllib.request.urlopen")
+    @patch("gardenops.services.weather_service.open_fixed_provider")
     def test_uses_met_compact_query_url(
         self,
         mock_urlopen: unittest.mock.MagicMock,
@@ -317,7 +325,7 @@ class TestFetchForecast(unittest.TestCase):
         "os.environ",
         {"GARDENOPS_WEATHER_EXTERNAL_FETCH_ENABLED": "true"},
     )
-    @patch("gardenops.services.weather_service.urllib.request.urlopen")
+    @patch("gardenops.services.weather_service.open_fixed_provider")
     def test_timeout_degrades_without_raising(
         self,
         mock_urlopen: unittest.mock.MagicMock,
@@ -330,7 +338,7 @@ class TestFetchForecast(unittest.TestCase):
         "os.environ",
         {"GARDENOPS_WEATHER_EXTERNAL_FETCH_ENABLED": "true"},
     )
-    @patch("gardenops.services.weather_service.urllib.request.urlopen")
+    @patch("gardenops.services.weather_service.open_fixed_provider")
     def test_quota_response_degrades_without_raising(
         self,
         mock_urlopen: unittest.mock.MagicMock,
@@ -349,7 +357,7 @@ class TestFetchForecast(unittest.TestCase):
         "os.environ",
         {"GARDENOPS_WEATHER_EXTERNAL_FETCH_ENABLED": "true"},
     )
-    @patch("gardenops.services.weather_service.urllib.request.urlopen")
+    @patch("gardenops.services.weather_service.open_fixed_provider")
     def test_malformed_numeric_values_are_rejected(
         self,
         mock_urlopen: unittest.mock.MagicMock,
@@ -652,7 +660,7 @@ class _WeatherDbTestBase(unittest.TestCase):
 
 
 class TestForecastEgressGuard(_WeatherDbTestBase):
-    @patch("gardenops.services.weather_service.urllib.request.urlopen")
+    @patch("gardenops.services.weather_service.open_fixed_provider")
     def test_missing_and_stale_cache_do_not_egress_when_internet_is_disabled(
         self,
         mock_urlopen: unittest.mock.MagicMock,
@@ -677,6 +685,33 @@ class TestForecastEgressGuard(_WeatherDbTestBase):
 
 
 class TestForecastCacheFallback(_WeatherDbTestBase):
+    def test_concurrent_cold_cache_requests_fetch_once(self) -> None:
+        forecast = _valid_forecast()
+        start = threading.Barrier(2)
+
+        def request_forecast() -> dict:
+            conn = db.get_db()
+            try:
+                start.wait(timeout=5)
+                result = get_or_fetch_forecast(conn, self.garden_id, 59.91, 10.75)
+                conn.commit()
+                return result
+            finally:
+                db.return_db(conn)
+
+        with (
+            patch.dict("os.environ", {"GARDENOPS_WEATHER_EXTERNAL_FETCH_ENABLED": "true"}),
+            patch(
+                "gardenops.services.weather_service.fetch_forecast", return_value=forecast
+            ) as fetch,
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            first = pool.submit(request_forecast)
+            second = pool.submit(request_forecast)
+            assert forecast_without_cache_status(first.result(timeout=10)) == forecast
+            assert forecast_without_cache_status(second.result(timeout=10)) == forecast
+        assert fetch.call_count == 1
+
     def _insert_cache(
         self,
         forecast: dict,
@@ -807,7 +842,7 @@ class TestForecastCacheFallback(_WeatherDbTestBase):
                 return_value=now_ms,
             ),
             patch(
-                "gardenops.services.weather_service.urllib.request.urlopen",
+                "gardenops.services.weather_service.open_fixed_provider",
             ) as urlopen,
             patch.dict(
                 "os.environ",

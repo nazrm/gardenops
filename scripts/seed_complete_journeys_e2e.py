@@ -1113,6 +1113,7 @@ def _seed_phase_two_fixtures(conn, optimization_seed: Any) -> None:
     if len(users) != 3 or len(gardens) != 2:
         raise RuntimeError("Complete journey Phase 2 users or gardens are missing")
     admin_id = users[ADMIN_USERNAME]
+    viewer_id = users[VIEWER_LOGIN[0]]
     alpha_id = gardens[optimization_seed.GARDEN_A_SLUG]
     beta_id = gardens[optimization_seed.GARDEN_B_SLUG]
 
@@ -1155,6 +1156,7 @@ def _seed_phase_two_fixtures(conn, optimization_seed: Any) -> None:
     }
     for key, (plant_id, name, hardiness) in PHASE_TWO_PLANTS.items():
         garden_id = alpha_id if key in alpha_plant_keys else beta_id
+        owner_id = viewer_id if key in {"viewer_read_only", "rain_outdoor"} else admin_id
         conn.execute(
             """
             INSERT INTO plants (
@@ -1171,7 +1173,7 @@ def _seed_phase_two_fixtures(conn, optimization_seed: Any) -> None:
         )
         conn.execute(
             "INSERT INTO plant_ownership (plt_id, owner_user_id, garden_id) VALUES (%s, %s, %s)",
-            (plant_id, admin_id, garden_id),
+            (plant_id, owner_id, garden_id),
         )
 
     for key in sorted(alpha_plant_keys):

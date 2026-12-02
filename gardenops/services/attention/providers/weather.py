@@ -11,6 +11,10 @@ from gardenops.services.attention.types import (
     attention_today_date,
     normalize_severity,
 )
+from gardenops.services.weather_visibility import (
+    visible_weather_alert_metadata,
+    visible_weather_alert_rows,
+)
 
 _OUTCOME_TYPES = ("watering_covered_by_rain", "watering_rescheduled_by_rain")
 _ALERT_ITEM_TYPES = {
@@ -38,8 +42,9 @@ def _parse_mapping(value: Any) -> dict[str, Any]:
 class WeatherAttentionProvider:
     key: AttentionProviderKey = "weather"
 
-    def __init__(self, *, frozen_date: str | None = None) -> None:
+    def __init__(self, *, frozen_date: str | None = None, owner_user_id: int | None = None) -> None:
         self.frozen_date = frozen_date
+        self.owner_user_id = owner_user_id
 
     def collect(
         self,
@@ -88,8 +93,13 @@ class WeatherAttentionProvider:
             """,
             (garden_id, today, today),
         ).fetchall()
+        visible_rows = (
+            visible_weather_alert_rows(conn, garden_id, rows, owner_user_id=self.owner_user_id)
+            if self.owner_user_id is not None
+            else [(row, []) for row in rows]
+        )
         items: list[AttentionItem] = []
-        for row in rows:
+        for row, plant_ids in visible_rows:
             alert_type = str(row["alert_type"])
             item_type = _ALERT_ITEM_TYPES.get(alert_type, "weather_alert")
             items.append(
@@ -116,7 +126,11 @@ class WeatherAttentionProvider:
                     updated_at_ms=int(row["created_at_ms"] or 0),
                     metadata={
                         "alert_type": alert_type,
-                        **_parse_mapping(row["metadata_json"]),
+                        **visible_weather_alert_metadata(
+                            _parse_mapping(row["metadata_json"]),
+                            plant_ids,
+                            owner_user_id=self.owner_user_id,
+                        ),
                     },
                 )
             )
@@ -137,6 +151,49 @@ class WeatherAttentionProvider:
             outcome_types=_OUTCOME_TYPES,
             now_ms=now_ms,
         )
+        if self.owner_user_id is not None and rows:
+            plant_ids = {str(item) for row in rows for item in row["plant_ids"]} | {
+                str(row["target_id"])
+                for row in rows
+                if row["target_type"] == "plant" and row["target_id"]
+            }
+            plot_ids = {str(item) for row in rows for item in row["plot_ids"]} | {
+                str(row["target_id"])
+                for row in rows
+                if row["target_type"] == "plot" and row["target_id"]
+            }
+            owned_plants = (
+                {
+                    str(item["plt_id"])
+                    for item in conn.execute(
+                        "SELECT plt_id FROM plant_ownership WHERE garden_id = %s "
+                        "AND owner_user_id = %s AND plt_id = ANY(%s)",
+                        (garden_id, self.owner_user_id, list(plant_ids)),
+                    ).fetchall()
+                }
+                if plant_ids
+                else set()
+            )
+            owned_plots = (
+                {
+                    str(item["plot_id"])
+                    for item in conn.execute(
+                        "SELECT plot_id FROM plot_ownership WHERE garden_id = %s "
+                        "AND owner_user_id = %s AND plot_id = ANY(%s)",
+                        (garden_id, self.owner_user_id, list(plot_ids)),
+                    ).fetchall()
+                }
+                if plot_ids
+                else set()
+            )
+            rows = [
+                row
+                for row in rows
+                if set(map(str, row["plant_ids"])) <= owned_plants
+                and set(map(str, row["plot_ids"])) <= owned_plots
+                and (row["target_type"] != "plant" or str(row["target_id"]) in owned_plants)
+                and (row["target_type"] != "plot" or str(row["target_id"]) in owned_plots)
+            ]
         restore_sources = sorted(
             {
                 str(row["source_public_id"])

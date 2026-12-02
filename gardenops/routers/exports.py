@@ -22,6 +22,7 @@ from gardenops.router_helpers import (
 from gardenops.router_helpers import (
     validate_date as _validate_date,
 )
+from gardenops.router_helpers import visible_owner_user_id
 from gardenops.routers.plants import list_plants as _list_plants
 from gardenops.services.gardener_reports import _build_scope
 
@@ -967,12 +968,18 @@ def seasonal_summary(
     context = _auth_context(request)
     garden_id = _active_garden_id(context)
     try:
-        scope = _build_scope(db, garden_id=garden_id, zone_code=zone_code)
+        scope = _build_scope(
+            db,
+            garden_id=garden_id,
+            zone_code=zone_code,
+            owner_user_id=visible_owner_user_id(context),
+        )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    scoped_plant_ids = scope.plant_ids if scope.zone_code else None
-    scoped_plot_ids = scope.plot_ids if scope.zone_code else None
+    restricted = scope.zone_code is not None or scope.owner_user_id is not None
+    scoped_plant_ids = scope.plant_ids if restricted else None
+    scoped_plot_ids = scope.plot_ids if restricted else None
     bloom_calendar = _build_bloom_calendar(
         db,
         garden_id,
@@ -1021,6 +1028,8 @@ def _build_bloom_calendar(
     garden_id: int,
     plant_ids: list[str] | None = None,
 ) -> list[dict]:
+    if plant_ids is not None and not plant_ids:
+        return []
     normalized_plant_ids = plant_ids or []
     sql = """
         SELECT p.plt_id, p.name, p.bloom_month

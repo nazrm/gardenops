@@ -200,6 +200,10 @@ class TestAuthMfaStepUp(BaseApiTest):
                     ),
                 )
                 conn.commit()
+                proof_before = conn.execute(
+                    "SELECT reauthenticated_at_ms FROM auth_sessions WHERE user_id = %s",
+                    (int(user["id"]),),
+                ).fetchone()["reauthenticated_at_ms"]
             finally:
                 db.return_db(conn)
 
@@ -212,6 +216,22 @@ class TestAuthMfaStepUp(BaseApiTest):
             self.assertFalse(disabled.json()["mfa"]["enabled"])
             self.assertFalse(disabled.json()["mfa"]["setup_required"])
             self.assertIn("passkey", disabled.json()["mfa"]["methods"])
+
+            disabled_again = client.post(
+                "/api/auth/mfa/disable",
+                headers=headers,
+                json={"action_reason": "repeat-request"},
+            )
+            self.assertEqual(disabled_again.status_code, 409, disabled_again.text)
+            conn = db.get_db()
+            try:
+                proof_after = conn.execute(
+                    "SELECT reauthenticated_at_ms FROM auth_sessions WHERE user_id = %s",
+                    (int(user["id"]),),
+                ).fetchone()["reauthenticated_at_ms"]
+            finally:
+                db.return_db(conn)
+            self.assertEqual(proof_after, proof_before)
 
             me = client.get("/api/auth/me")
             self.assertEqual(me.status_code, 200, me.text)

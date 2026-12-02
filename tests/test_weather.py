@@ -298,7 +298,7 @@ class TestWeather(BaseApiTest):
 
         self.assertIsNone(alert)
 
-    @patch("gardenops.services.weather_service.urllib.request.urlopen")
+    @patch("gardenops.services.weather_service.open_fixed_provider")
     def test_weather_endpoints_degrade_without_external_egress(self, mock_urlopen) -> None:
         conn = db.get_db()
         try:
@@ -326,7 +326,7 @@ class TestWeather(BaseApiTest):
         )
         mock_urlopen.assert_not_called()
 
-    @patch("gardenops.services.weather_service.urllib.request.urlopen")
+    @patch("gardenops.services.weather_service.open_fixed_provider")
     def test_stale_cache_age_and_fallback_are_exposed_without_egress(
         self,
         mock_urlopen,

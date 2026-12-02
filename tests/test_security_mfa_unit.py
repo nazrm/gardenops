@@ -354,6 +354,13 @@ class TestEnrollmentFlow(BaseApiTest):
             recovery_codes = confirm_totp_enrollment(conn, user_id=user_id, code=code)
             conn.commit()
             self.assertEqual(len(recovery_codes), 10)
+            row = conn.execute(
+                "SELECT last_totp_counter FROM auth_users WHERE id = %s", (user_id,)
+            ).fetchone()
+            self.assertEqual(int(row["last_totp_counter"]), counter)
+            self.assertFalse(
+                verify_totp_with_replay_protection(conn, user_id=user_id, secret=secret, code=code)
+            )
         finally:
             db.return_db(conn)
 

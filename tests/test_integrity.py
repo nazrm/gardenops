@@ -1424,6 +1424,27 @@ class HealthEndpointTests(unittest.TestCase):
             self.assertEqual(denied_exc.exception.status_code, 403)
             self.assertIn("MFA", str(denied_exc.exception.detail))
 
+    def test_admin_system_health_rejects_forced_password_change_session(self) -> None:
+        from fastapi import HTTPException
+
+        from gardenops.routers import health as health_router
+        from gardenops.security import AuthContext
+
+        request = self._request("/api/admin/system/health")
+        forced = AuthContext(
+            user_id=7,
+            username="admin",
+            role="admin",
+            auth_type="session",
+            must_change_password=True,
+            mfa_enabled=True,
+            mfa_authenticated_at_ms=1,
+        )
+        with patch.object(health_router, "validate_request_auth", return_value=forced):
+            with self.assertRaises(HTTPException) as denied:
+                health_router.admin_system_health(request)
+        self.assertEqual(denied.exception.status_code, 403)
+
     def test_admin_system_health_review_token_passes_global_auth_guard(self) -> None:
         """The review token must reach the route instead of dying in middleware."""
         from fastapi.testclient import TestClient

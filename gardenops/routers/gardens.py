@@ -7,7 +7,6 @@ from typing import Any, Literal
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request as UrlRequest
-from urllib.request import urlopen
 
 import psycopg
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -30,6 +29,7 @@ from gardenops.router_helpers import is_local_admin_fallback as _is_local_admin_
 from gardenops.routers.auth import enforce_destructive_admin_controls
 from gardenops.security import AuthContext, user_lifecycle_enabled
 from gardenops.security_metrics import record_security_event
+from gardenops.services.fixed_provider_http import open_fixed_provider
 from gardenops.services.garden_layout_lock import lock_garden_layout
 from gardenops.services.media_store import (
     drain_media_cleanup_jobs_best_effort,
@@ -179,8 +179,12 @@ def _geocode_query(query: str) -> list[dict[str, object]]:
         method="GET",
     )
     try:
-        with urlopen(request, timeout=8.0) as response:  # noqa: S310 - fixed public host.
-            payload = response.read(200_000)
+        with open_fixed_provider(request, timeout=8.0) as response:
+            payload = response.read(200_001)
+            if len(payload) > 200_000:
+                raise HTTPException(
+                    status_code=502, detail="Location lookup response was too large"
+                )
     except HTTPError as exc:
         raise HTTPException(status_code=502, detail="Location lookup failed") from exc
     except URLError as exc:

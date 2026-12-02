@@ -45,6 +45,7 @@ _OBSERVATION_STALE_MONTHS = 12
 
 @dataclass(frozen=True)
 class ReportScope:
+    owner_user_id: int | None
     zone_code: str | None
     zone_name: str | None
     available_zones: list[dict[str, object]]
@@ -169,18 +170,23 @@ def _build_scope(
     *,
     garden_id: int,
     zone_code: str | None,
+    owner_user_id: int | None = None,
 ) -> ReportScope:
     requested_zone = _normalize_zone_code(zone_code)
+    owner_params: list[object] = [owner_user_id] if owner_user_id is not None else []
+    plot_owner_sql = " AND pwo.owner_user_id = %s" if owner_params else ""
+    plant_owner_sql = " AND po.owner_user_id = %s" if owner_params else ""
+    assigned_owner_sql = " AND assigned_po.owner_user_id = %s" if owner_params else ""
     zone_rows = db.execute(
-        """
+        f"""
         SELECT pl.zone_code, MIN(pl.zone_name) AS zone_name, COUNT(*) AS plot_count
         FROM plots pl
         JOIN plot_ownership pwo ON pwo.plot_id = pl.plot_id
-        WHERE pwo.garden_id = %s AND pl.plot_kind <> 'container'
+        WHERE pwo.garden_id = %s{plot_owner_sql} AND pl.plot_kind <> 'container'
         GROUP BY pl.zone_code
         ORDER BY pl.zone_code
         """,
-        (garden_id,),
+        [garden_id, *owner_params],
     ).fetchall()
 
     available_zones = [
@@ -195,7 +201,7 @@ def _build_scope(
     if requested_zone and requested_zone not in zone_lookup:
         raise ValueError("Zone not found in active garden")
 
-    plot_params: list[object] = [garden_id]
+    plot_params: list[object] = [garden_id, *owner_params]
     zone_sql = ""
     if requested_zone:
         zone_sql = " AND pl.zone_code = %s"
@@ -217,14 +223,14 @@ def _build_scope(
                 FROM plot_plants assignments
                 JOIN plant_ownership assigned_po
                   ON assigned_po.plt_id = assignments.plt_id
-                WHERE assigned_po.garden_id = %s
+                WHERE assigned_po.garden_id = %s{assigned_owner_sql}
             ) pp ON pp.plot_id = pl.plot_id
-            WHERE pwo.garden_id = %s
+            WHERE pwo.garden_id = %s{plot_owner_sql}
               AND pl.plot_kind <> 'container'{zone_sql}
             GROUP BY pl.plot_id, pl.zone_code, pl.zone_name
             ORDER BY pl.zone_code, pl.plot_id
             """,
-            [garden_id, *plot_params],
+            [garden_id, *owner_params, *plot_params],
         ).fetchall()
     ]
     plot_ids = [str(row["plot_id"]) for row in plot_rows]
@@ -233,7 +239,7 @@ def _build_scope(
         plant_rows = [
             dict(row)
             for row in db.execute(
-                """
+                f"""
                 SELECT DISTINCT
                     p.plt_id,
                     p.name,
@@ -247,18 +253,19 @@ def _build_scope(
                 JOIN plot_plants pp ON pp.plt_id = p.plt_id
                 JOIN plots pl ON pl.plot_id = pp.plot_id
                 JOIN plot_ownership pwo ON pwo.plot_id = pl.plot_id
-                WHERE po.garden_id = %s AND pwo.garden_id = %s
+                WHERE po.garden_id = %s{plant_owner_sql}
+                  AND pwo.garden_id = %s{plot_owner_sql}
                   AND pl.zone_code = %s AND pl.plot_kind <> 'container'
                 ORDER BY p.name
                 """,
-                (garden_id, garden_id, requested_zone),
+                [garden_id, *owner_params, garden_id, *owner_params, requested_zone],
             ).fetchall()
         ]
     else:
         plant_rows = [
             dict(row)
             for row in db.execute(
-                """
+                f"""
                 SELECT
                     p.plt_id,
                     p.name,
@@ -269,16 +276,17 @@ def _build_scope(
                     p.year_planted
                 FROM plants p
                 JOIN plant_ownership po ON po.plt_id = p.plt_id
-                WHERE po.garden_id = %s
+                WHERE po.garden_id = %s{plant_owner_sql}
                 ORDER BY p.name
                 """,
-                (garden_id,),
+                [garden_id, *owner_params],
             ).fetchall()
         ]
 
     plant_ids = _dedupe([str(row["plt_id"]) for row in plant_rows])
 
     return ReportScope(
+        owner_user_id=owner_user_id,
         zone_code=requested_zone,
         zone_name=zone_lookup.get(requested_zone) if requested_zone else None,
         available_zones=cast(list[dict[str, object]], available_zones),
@@ -301,7 +309,7 @@ def _build_needs_attention(
     task_scope_params: list[str] = []
     issue_scope_sql = ""
     issue_scope_params: list[str] = []
-    if scope.zone_code:
+    if scope.zone_code or scope.owner_user_id is not None:
         task_scope_sql, task_scope_params = _scope_link_filter(
             entity_alias="t",
             entity_id_column="id",
@@ -375,7 +383,7 @@ def _build_needs_attention(
 
     alert_scope_sql = ""
     alert_scope_params: list[str] = []
-    if scope.zone_code:
+    if scope.zone_code or scope.owner_user_id is not None:
         if scope.plant_ids:
             placeholders = ",".join(["%s"] * len(scope.plant_ids))
             alert_scope_sql = f"""
@@ -569,7 +577,7 @@ def _build_yield_summary(
         "he.occurred_on <= %s",
     ]
 
-    if scope.zone_code:
+    if scope.zone_code or scope.owner_user_id is not None:
         scope_sql, scope_params = _scope_link_filter(
             entity_alias="he",
             entity_id_column="id",
@@ -607,7 +615,7 @@ def _build_yield_summary(
         }
 
     harvested_plot_count = 0
-    if scope.zone_code:
+    if scope.zone_code or scope.owner_user_id is not None:
         harvested_plot_count_row = (
             db.execute(
                 f"""
@@ -657,6 +665,10 @@ def _build_yield_summary(
         best_month = int(best["month"])
         best_month_entries = int(best["entries"])
 
+    producer_plant_sql = (
+        " AND hep.plt_id = ANY(%s)" if scope.zone_code or scope.owner_user_id is not None else ""
+    )
+    producer_plant_params: list[object] = [scope.plant_ids] if producer_plant_sql else []
     producer_rows = db.execute(
         f"""
         SELECT
@@ -675,10 +687,11 @@ def _build_yield_summary(
               WHERE harvest_plant_ownership.plt_id = hep.plt_id
                 AND harvest_plant_ownership.garden_id = %s
           )
+          {producer_plant_sql}
         GROUP BY hep.plt_id, p.name, he.unit
         ORDER BY COUNT(*) DESC, SUM(he.quantity) DESC, name ASC
         """,
-        [*params, garden_id],
+        [*params, garden_id, *producer_plant_params],
     ).fetchall()
     producer_map: dict[str, dict[str, object]] = {}
     for row in producer_rows:
@@ -721,8 +734,9 @@ def get_gardener_reports(
     *,
     garden_id: int,
     zone_code: str | None = None,
+    owner_user_id: int | None = None,
 ) -> dict[str, object]:
-    scope = _build_scope(db, garden_id=garden_id, zone_code=zone_code)
+    scope = _build_scope(db, garden_id=garden_id, zone_code=zone_code, owner_user_id=owner_user_id)
     current_month = date.today().month
     next_month = 1 if current_month == 12 else current_month + 1
 

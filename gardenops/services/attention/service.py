@@ -651,6 +651,7 @@ class AttentionService:
         self,
         *,
         frozen_date: str | None = None,
+        owner_user_id: int | None = None,
         providers: list[AttentionProvider] | None = None,
     ) -> None:
         self.providers: list[AttentionProvider] = (
@@ -658,7 +659,7 @@ class AttentionService:
             if providers is not None
             else [
                 TaskAttentionProvider(frozen_date=frozen_date),
-                WeatherAttentionProvider(frozen_date=frozen_date),
+                WeatherAttentionProvider(frozen_date=frozen_date, owner_user_id=owner_user_id),
                 IssueAttentionProvider(frozen_date=frozen_date),
                 CalendarAttentionProvider(frozen_date=frozen_date),
                 NotificationStatusAttentionProvider(),

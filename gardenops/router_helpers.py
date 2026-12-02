@@ -35,6 +35,15 @@ def effective_role(context: AuthContext) -> str:
     return context.garden_role or context.role
 
 
+def visible_owner_user_id(context: AuthContext) -> int | None:
+    """Restrict personal plant and plot data for a garden viewer."""
+    if effective_role(context) != "viewer":
+        return None
+    if context.user_id is None:
+        raise HTTPException(status_code=403, detail="Viewer identity is required")
+    return int(context.user_id)
+
+
 def is_owner_or_admin(context: AuthContext, owner_user_id: int | None) -> bool:
     if context.user_id is None or effective_role(context) == "admin":
         return True

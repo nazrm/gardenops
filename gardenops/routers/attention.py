@@ -20,6 +20,7 @@ from gardenops.router_helpers import (
 from gardenops.router_helpers import (
     require_write as _require_write,
 )
+from gardenops.router_helpers import visible_owner_user_id
 from gardenops.services.attention import (
     AttentionService,
     apply_digest_delivery_capability,
@@ -70,9 +71,15 @@ def _require_write_user_id(request: Request) -> tuple[int, int]:
     return garden_id, int(context.user_id)
 
 
-def _clocked_service() -> tuple[AttentionService, int]:
+def _clocked_service(request: Request) -> tuple[AttentionService, int]:
     now_ms, frozen_date = attention_request_clock(now_ms=current_timestamp_ms())
-    return AttentionService(frozen_date=frozen_date), now_ms
+    return (
+        AttentionService(
+            frozen_date=frozen_date,
+            owner_user_id=visible_owner_user_id(_auth_context(request)),
+        ),
+        now_ms,
+    )
 
 
 def _load_digest_delivery(db: DB, context: Any) -> dict[str, Any]:
@@ -120,7 +127,7 @@ def get_attention_today(
     context = _auth_context(request)
     garden_id = _active_garden_id(context)
     force_degraded = _validated_force_degraded_provider(force_degraded_provider)
-    service, now_ms = _clocked_service()
+    service, now_ms = _clocked_service(request)
     digest_delivery = _load_digest_delivery(db, context)
     return service.today(
         db,
@@ -225,7 +232,7 @@ def put_attention_preferences(
 @router.post("/attention/items/{item_id}/read")
 def read_attention_item(item_id: str, request: Request, db: DB) -> dict[str, str]:
     garden_id, user_id = _require_personal_state_user_id(request)
-    service, now_ms = _clocked_service()
+    service, now_ms = _clocked_service(request)
     _require_existing_item(
         db,
         garden_id=garden_id,
@@ -249,7 +256,7 @@ def read_attention_item(item_id: str, request: Request, db: DB) -> dict[str, str
 @router.post("/attention/items/{item_id}/dismiss")
 def dismiss_attention_item(item_id: str, request: Request, db: DB) -> dict[str, str]:
     garden_id, user_id = _require_personal_state_user_id(request)
-    service, now_ms = _clocked_service()
+    service, now_ms = _clocked_service(request)
     _require_existing_item(
         db,
         garden_id=garden_id,
@@ -278,7 +285,7 @@ def snooze_attention_item(
     db: DB,
 ) -> dict[str, str]:
     garden_id, user_id = _require_personal_state_user_id(request)
-    service, now_ms = _clocked_service()
+    service, now_ms = _clocked_service(request)
     _require_existing_item(
         db,
         garden_id=garden_id,
@@ -309,7 +316,7 @@ def restore_attention_outcome_item(
     db: DB,
 ) -> dict[str, str]:
     garden_id, user_id = _require_write_user_id(request)
-    _service, now_ms = _clocked_service()
+    _service, now_ms = _clocked_service(request)
     status = restore_attention_outcome(
         db,
         garden_id=garden_id,
@@ -324,7 +331,7 @@ def restore_attention_outcome_item(
 @router.post("/attention/items/{item_id}/restore")
 def restore_attention_item(item_id: str, request: Request, db: DB) -> dict[str, str]:
     garden_id, user_id = _require_personal_state_user_id(request)
-    service, now_ms = _clocked_service()
+    service, now_ms = _clocked_service(request)
     _require_existing_item(
         db,
         garden_id=garden_id,

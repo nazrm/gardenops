@@ -14,8 +14,10 @@ from datetime import date, datetime, timedelta
 from gardenops.branding import app_user_agent
 from gardenops.db import DbConn, current_timestamp_ms
 from gardenops.services.attention.types import attention_request_clock
+from gardenops.services.fixed_provider_http import open_fixed_provider
 
 _logger = logging.getLogger(__name__)
+_MAX_MET_RESPONSE_BYTES = 4 * 1024 * 1024
 
 
 def _external_forecast_fetch_allowed() -> bool:
@@ -256,8 +258,11 @@ def fetch_forecast(latitude: float, longitude: float) -> dict:
         headers={"User-Agent": app_user_agent("weather-service")},
     )
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            raw = json.loads(resp.read().decode("utf-8"))
+        with open_fixed_provider(req, timeout=10) as resp:
+            payload = resp.read(_MAX_MET_RESPONSE_BYTES + 1)
+            if len(payload) > _MAX_MET_RESPONSE_BYTES:
+                raise ValueError("MET Norway response exceeds the allowed size")
+            raw = json.loads(payload.decode("utf-8"))
         forecast = _aggregate_met_timeseries(raw)
         if not _is_valid_forecast_payload(forecast):
             _logger.warning("MET Norway forecast response was malformed")
@@ -493,6 +498,20 @@ def get_or_fetch_forecast(
                 fallback=True,
             )
         return {}
+    # Acquire the same per-garden lock used by cache writes before provider
+    # egress. A second cold request can then use the first request's cache.
+    db.execute(
+        "SELECT pg_advisory_xact_lock(%s, %s)",
+        (_CACHE_LOCK_NAMESPACE, garden_id),
+    )
+    cached = get_cached_forecast(
+        db,
+        garden_id,
+        latitude=latitude,
+        longitude=longitude,
+    )
+    if cached:
+        return cached
     forecast = fetch_forecast(latitude, longitude)
     if _is_valid_forecast_payload(forecast):
         save_forecast_cache(db, garden_id, latitude, longitude, forecast)
@@ -846,6 +865,8 @@ def find_frost_vulnerable_plants(
     db: DbConn,
     garden_id: int,
     min_temp: float,
+    *,
+    owner_user_id: int | None = None,
 ) -> list[dict]:
     """Find plants vulnerable to a given minimum temperature.
 
@@ -856,9 +877,11 @@ def find_frost_vulnerable_plants(
         SELECT p.plt_id, p.name, p.hardiness, p.category
         FROM plants p
         JOIN plant_ownership po ON po.plt_id = p.plt_id
-        WHERE po.garden_id = %s AND p.hardiness IS NOT NULL AND p.hardiness != ''
+        WHERE po.garden_id = %s
+          AND (%s::bigint IS NULL OR po.owner_user_id = %s)
+          AND p.hardiness IS NOT NULL AND p.hardiness != ''
         """,
-        (garden_id,),
+        (garden_id, owner_user_id, owner_user_id),
     ).fetchall()
 
     vulnerable = []
@@ -881,6 +904,8 @@ def find_frost_vulnerable_plants(
 def find_watering_sensitive_plants(
     db: DbConn,
     garden_id: int,
+    *,
+    owner_user_id: int | None = None,
 ) -> list[dict]:
     """Find plants that need regular watering."""
     plants = db.execute(
@@ -889,9 +914,10 @@ def find_watering_sensitive_plants(
         FROM plants p
         JOIN plant_ownership po ON po.plt_id = p.plt_id
         WHERE po.garden_id = %s
+          AND (%s::bigint IS NULL OR po.owner_user_id = %s)
           AND p.care_watering IS NOT NULL AND p.care_watering != ''
         """,
-        (garden_id,),
+        (garden_id, owner_user_id, owner_user_id),
     ).fetchall()
 
     sensitive = []

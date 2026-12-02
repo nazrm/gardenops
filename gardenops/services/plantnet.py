@@ -34,6 +34,7 @@ _IMAGE_FORMATS_BY_MIME = {
 _PREPROCESS_MAX_DIMENSION_DEFAULT = 1280
 _PREPROCESS_MAX_BYTES_DEFAULT = 5 * 1024 * 1024  # 5 MB
 _PREPROCESS_MAX_PIXELS = 24_000_000
+_MAX_RESPONSE_BYTES = 1 * 1024 * 1024
 _REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
 
 
@@ -162,13 +163,15 @@ def identify(
     opener = urllib.request.build_opener(_NoRedirectHandler())
     try:
         with opener.open(req, timeout=timeout_seconds) as resp:  # noqa: S310
-            raw = resp.read()
+            raw = resp.read(_MAX_RESPONSE_BYTES + 1)
+            if len(raw) > _MAX_RESPONSE_BYTES:
+                raise PlantNetError(0, "PlantNet response exceeds the allowed size")
     except urllib.error.HTTPError as exc:
         if exc.code in _REDIRECT_STATUS_CODES:
             raise PlantNetError(exc.code, "PlantNet API redirected") from exc
         detail = ""
         try:
-            detail = exc.read().decode("utf-8", errors="replace")[:500]
+            detail = exc.read(501).decode("utf-8", errors="replace")[:500]
         except Exception:
             pass
         raise PlantNetError(

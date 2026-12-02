@@ -44,7 +44,7 @@ GitHub Actions and is outside this release path.
 ### Supervised Source PRs
 
 Source PRs use the manually invoked, root-owned
-`/usr/local/lib/host-maintenance/host-gardenops-source.py` controller, not the
+`/usr/local/sbin/host-gardenops-source` controller, not the
 unattended dependency updater. After reviewing the full diff, an operator uses
 `approve HEAD --pr NUMBER --base MAIN --live LIVE` to bind a 24-hour review to
 the exact PR, source tree, paths, current main and live release. The controller's
@@ -52,12 +52,14 @@ the exact PR, source tree, paths, current main and live release. The controller'
 advisory, backend, frontend and browser check. `verify HEAD` must pass before
 `merge HEAD` can publish the required status and perform a protected exact-head
 merge. `deploy HEAD` then verifies that current main is that merge and its tree
-is identical to the tested head before activating the same sealed artifacts.
-The serving marker retains the tested head; the private deployment record also
-binds the main merge commit. Backups, integrity/health checks and rollback remain
-mandatory. Migrations are not supported by this route. Review, merge and
-activation-attempt receipts stay root-only; uncertain attempts are retained and
-must be investigated, not blindly retried. Changed revisions require new review.
+is identical to the tested head. It copies the tested release, verifies that
+all application bytes are unchanged, reseals it with the current-main merge SHA
+as its commit marker, and activates that release. The private deployment record
+binds the tested head to the main merge commit. Backups, integrity and health
+checks, and rollback remain mandatory. Migrations are not supported by this
+route. Review, merge, and activation-attempt receipts stay root-only; uncertain
+attempts are retained and must be investigated, not blindly retried. Changed
+revisions require new review.
 
 GardenOps can run as a standard FastAPI service behind nginx with PostgreSQL.
 Redis is required for production, internet-exposed, or multi-instance rate
@@ -143,11 +145,10 @@ Set `GARDENOPS_TIMEZONE` explicitly when a non-default observation zone is neede
 
 ## Atomic Releases
 
-Production deployments should build an immutable release before changing the
-running service. The supplied deployment wrapper keeps the Git checkout as a
-control repository, builds commit-addressed releases under
-`/srv/gardenops/releases/`, and switches `/srv/gardenops/current` only after the
-new release passes its service-user preflight.
+Production deployments build an immutable release with the isolated
+`host-gardenops-local-build` worker before changing the running service. The
+deployment wrapper activates only prebuilt, sealed, commit-addressed releases
+under `/srv/gardenops/releases/` after service-user preflight.
 
 Install the host-owned scripts and systemd drop-in:
 
@@ -167,22 +168,23 @@ sudo install -o root -g root -m 0644 \
 sudo systemctl daemon-reload
 ```
 
-Prepare the exact commit from `origin/main` while the current service remains
-online, then activate that prepared commit:
+Use the supervised local release gate to prepare and seal the exact reviewed
+commit from `origin/main` as the restricted `app-build` account while the
+current service remains online. Once that gate has passed and the release is
+sealed, activate the prepared commit:
 
 ```bash
 git fetch origin main
 COMMIT=$(git rev-parse origin/main)
-sudo /usr/local/sbin/gardenops-atomic-deploy prepare "$COMMIT"
 sudo /usr/local/sbin/gardenops-atomic-deploy activate "$COMMIT"
 ```
 
-`prepare` checks out tracked files from the commit, installs locked production
-Python dependencies, performs a clean locked frontend install and build, and
-normalizes the release to `root:gardenops` with group-readable files. It uses
-`umask 0027` independently of the interactive shell. The preflight runs as the
-`gardenops` service account and verifies source, migrations, the frontend entry
-point and referenced assets, and application importability.
+The `prepare` and `deploy` commands are disabled because they ran candidate
+build steps as the interactive `ole` account, which has passwordless sudo.
+The isolated worker builds without sudo and seals the result before activation.
+The preflight runs as the `gardenops` service account and verifies source,
+migrations, the frontend entry point and referenced assets, and application
+importability. Do not activate a release that did not pass the local gate.
 
 The deployment lock defaults to `/run/gardenops/deploy.lock`; the wrapper
 creates its parent as a root-owned, non-writable runtime directory. If

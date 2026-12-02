@@ -4,6 +4,7 @@ import ipaddress
 import os
 import re
 import socket
+import time
 import urllib.error
 import urllib.request
 import urllib.response
@@ -41,6 +42,9 @@ _ALLOWED_SOURCE_HOST_SUFFIXES = (
     "rolv.no",
 )
 _USER_AGENT = app_user_agent("cover-importer")
+_MAX_HTML_IMAGES = 256
+_MAX_IMAGE_FETCHES = 8
+_MAX_IMPORT_SECONDS = 24.0
 
 
 @dataclass(frozen=True)
@@ -191,7 +195,7 @@ class _PlantLinkHtmlParser(HTMLParser):
             return
         if tag == "img":
             src = attrs_dict.get("src", "")
-            if not src:
+            if not src or len(self.images) >= _MAX_HTML_IMAGES:
                 return
             self.images.append(
                 {
@@ -296,10 +300,17 @@ def _original_filename_from_url(raw_url: str, fallback: str) -> str:
     return filename or fallback
 
 
-def _read_limited(response: urllib.response.addinfourl, limit_bytes: int) -> bytes:
+def _read_limited(
+    response: urllib.response.addinfourl,
+    limit_bytes: int,
+    *,
+    deadline: float | None = None,
+) -> bytes:
     chunks: list[bytes] = []
     total = 0
     while True:
+        if deadline is not None and time.monotonic() >= deadline:
+            raise HTTPException(status_code=422, detail="Remote fetch exceeded the time limit")
         part = response.read(64 * 1024)
         if not part:
             return b"".join(chunks)
@@ -314,10 +325,14 @@ def _fetch_remote_response(
     *,
     max_bytes: int,
     accept_prefixes: tuple[str, ...],
+    deadline: float | None = None,
 ) -> tuple[str, str, bytes]:
     current_url = _sanitize_remote_url(raw_url)
     opener = urllib.request.build_opener(_NoRedirectHandler())
     for _ in range(plant_cover_import_max_redirects() + 1):
+        remaining = deadline - time.monotonic() if deadline is not None else None
+        if remaining is not None and remaining <= 0:
+            raise HTTPException(status_code=422, detail="Remote fetch exceeded the time limit")
         request = urllib.request.Request(
             current_url,
             headers={
@@ -326,7 +341,10 @@ def _fetch_remote_response(
             },
         )
         try:
-            with opener.open(request, timeout=plant_cover_import_timeout_seconds()) as response:
+            timeout = plant_cover_import_timeout_seconds()
+            if remaining is not None:
+                timeout = min(timeout, remaining)
+            with opener.open(request, timeout=timeout) as response:
                 content_type = (
                     (response.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
                 )
@@ -337,7 +355,7 @@ def _fetch_remote_response(
                         status_code=415,
                         detail=f"Unexpected remote content type: {content_type or 'unknown'}",
                     )
-                body = _read_limited(response, max_bytes)
+                body = _read_limited(response, max_bytes, deadline=deadline)
                 return current_url, content_type, body
         except urllib.error.HTTPError as exc:
             if exc.code in {301, 302, 303, 307, 308}:
@@ -353,7 +371,7 @@ def _fetch_remote_response(
                 status_code=422,
                 detail=f"Remote fetch failed with HTTP {exc.code}",
             ) from exc
-        except urllib.error.URLError as exc:
+        except (urllib.error.URLError, TimeoutError) as exc:
             raise HTTPException(status_code=422, detail="Remote fetch failed") from exc
     raise HTTPException(status_code=422, detail="Remote fetch exceeded redirect limit")
 
@@ -436,17 +454,19 @@ def _collect_image_candidates(
         )
     candidates = [HtmlImageCandidate(url=url, score=score) for url, score in scored.items()]
     candidates.sort(key=lambda item: (-item.score, item.url))
-    return candidates
+    return candidates[:_MAX_IMAGE_FETCHES]
 
 
 def discover_cover_from_plant_link(plant_link: str, latin_name: str) -> PreparedPlantCoverImport:
     if not latin_name.strip():
         raise HTTPException(status_code=422, detail="Plant latin name is required for cover import")
     trusted_relaxed_source = _is_trusted_relaxed_source(plant_link)
+    deadline = time.monotonic() + _MAX_IMPORT_SECONDS
     final_url, content_type, payload = _fetch_remote_response(
         plant_link,
         max_bytes=max(plant_cover_import_max_html_bytes(), media_upload_max_bytes()),
         accept_prefixes=(*_HTML_CONTENT_TYPES, *_ALLOWED_IMAGE_CONTENT_TYPES),
+        deadline=deadline,
     )
     variants = latin_name_variants(latin_name)
     if content_type in _ALLOWED_IMAGE_CONTENT_TYPES:
@@ -511,6 +531,7 @@ def discover_cover_from_plant_link(plant_link: str, latin_name: str) -> Prepared
                 candidate.url,
                 max_bytes=media_upload_max_bytes(),
                 accept_prefixes=tuple(_ALLOWED_IMAGE_CONTENT_TYPES),
+                deadline=deadline,
             )
             if image_content_type not in _ALLOWED_IMAGE_CONTENT_TYPES:
                 continue
