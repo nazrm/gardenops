@@ -10957,12 +10957,13 @@ td.inventory-qty-zero {
   gap: var(--sp-2);
   padding: 10px 22px;
   border-radius: var(--r-md);
-  color: #fff;
+  color: var(--text-inv);
   font-size: 0.875rem;
   font-weight: 600;
   opacity: 0;
   transform: translateY(12px);
-  transition: opacity 260ms var(--ease), transform 260ms var(--ease);
+  /* Keep the notification text at full contrast during its entrance. */
+  transition: transform 260ms var(--ease);
   pointer-events: none;
   max-width: 400px;
   text-align: center;
@@ -10974,10 +10975,10 @@ td.inventory-qty-zero {
 }
 
 .toast-action {
-  border: 1px solid rgba(255, 255, 255, 0.75);
+  border: 1px solid currentColor;
   border-radius: var(--r-sm);
-  background: rgba(255, 255, 255, 0.14);
-  color: #fff;
+  background: transparent;
+  color: inherit;
   font: inherit;
   font-weight: 700;
   padding: 4px 8px;
@@ -10986,8 +10987,12 @@ td.inventory-qty-zero {
 
 .toast-action:hover,
 .toast-action:focus-visible {
-  background: rgba(255, 255, 255, 0.24);
-  outline: none;
+  text-decoration: underline;
+}
+
+.toast-action:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
 }
 
 .toast-visible {
